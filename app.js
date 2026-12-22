@@ -1,4 +1,5 @@
-import {db,allProjects,getProject,saveProject,addChunk,removeProject,duplicateProject,forChunks,getVideo,saveVideo,estimate} from './storage.js';
+import {db,allProjects,getProject,saveProject,addChunk,removeProject,duplicateProject,forChunks,getVideo,saveVideo,getEncodedAudio,saveEncodedAudio,estimate} from './storage.js?v=1.1.0';
+import {PCMCollector,selectCompatChannels,readyState} from './capture-compat.js?v=1.1.0';
 import {Colors,MAX_SECONDS,uid,clamp,db as levelDB,timecode,prettyTime,defaultFX,PRESETS,makeTrack,initTracks,duration,loadPCM,waveform,waveformSegment,MixGraph,offlineMix,wavBlob,originalWav,supportedAAC,encodeAAC,displayName} from './audio.js';
 const $=(s,root=document)=>root.querySelector(s),$$=(s,root=document)=>[...root.querySelectorAll(s)];
 const main=$('#main'),dlg=$('#dialog');
@@ -9,7 +10,7 @@ const fmtDate=t=>new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short',ye
 const bytes=x=>x>=1e9?(x/1e9).toFixed(1)+' GB':x>=1e6?(x/1e6).toFixed(1)+' MB':Math.round(x/1e3)+' KB';
 const titleByView={home:'Biblioteca',record:'Gravação',edit:'Editor multifaixa',mix:'Mixer',export:'Exportação'};
 let storageSummary='Espaço disponível não informado',view='home',projects=[],project=null,pcm=null,selectedTrack=null,selectedClip=null,undo=[],redo=[],busy=false,clipZoom=1,rateChoice=48000,bitChoice=24,exportFormat='wav',exportBits=24,toastTimer,saveTimer,previousSliderState=null,projectToken=0,audioCtx=null,playGraph=null,playing=false,anchor=0,playStart=0,cursor=0,liveMeterFrame=0,saveQueue=Promise.resolve(),videoURL=null,refreshing=false;
-let rec={stream:null,ctx:null,node:null,source:null,state:'idle',channels:0,actualRate:0,device:'',devices:[],levels:[],waves:[],mode:'stereo',swap:false,testL:false,testR:false,name:'',monitor:false,monitorVolume:.25,monitorNode:null,project:null,frames:0,pending:0,chain:Promise.resolve(),failure:null,lastSignal:0,formatAt:0,trackSettings:{},waitStop:null,videoStream:null,videoRecorder:null,videoChunks:[],videoBlob:null,stopReason:null,finalizing:false,testToken:0,videoEnabled:false};
+let rec={stream:null,ctx:null,node:null,source:null,state:'idle',channels:0,actualRate:0,device:'',devices:[],levels:[],waves:[],mode:'stereo',swap:false,testL:false,testR:false,name:'',monitor:false,monitorVolume:.25,monitorNode:null,project:null,frames:0,pending:0,chain:Promise.resolve(),failure:null,lastSignal:0,formatAt:0,trackSettings:{},waitStop:null,videoStream:null,videoRecorder:null,videoChunks:[],videoBlob:null,stopReason:null,finalizing:false,testToken:0,videoEnabled:false,backend:null,signalNote:'',captureError:'',command:null,graphEpoch:0,silent:null,audioRecorder:null,audioChunks:[],mediaStart:0,mediaElapsed:0,mediaPausedAt:0,mediaTimer:null};
 const btn=(name,action,cls='',disabled=false,extra='')=>`<button class="btn ${cls}" data-action="${action}" ${disabled?'disabled':''} ${extra}>${name}</button>`;
 const checked=x=>x?'checked':'';
 const select=(key,options,value,attrs='')=>`<select data-field="${key}" ${attrs}>${options.map(([v,n])=>`<option value="${safe(v)}" ${String(v)===String(value)?'selected':''}>${safe(n)}</option>`).join('')}</select>`;
@@ -24,7 +25,7 @@ function handleError(e){console.error(e);toast(e?.message||String(e),true);statu
 function showDialog(title,html){$('#dialogTitle').textContent=title;$('#dialogBody').innerHTML=html;dlg.showModal()}
 $('#dialogClose').onclick=()=>dlg.close();
 dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close()});
-function help(){showDialog('Instalar e utilizar',`<p><strong>iPhone:</strong> abra este endereço no Safari, toque em Compartilhar e escolha Adicionar à Tela de Início. Se disponível, ative Abrir como App da Web.</p><p>O aplicativo é local e não envia seus áudios ao GitHub. Após o primeiro acesso e a instalação do cache, pode ser utilizado offline. O Safari pode remover dados do navegador; faça backups dos projetos.</p><p><strong>LARK A1:</strong> selecione Stereo no LarkSound. Teste cada transmissor na tela de gravação. Confirme L/R apenas se os canais responderem separadamente. O Safari pode retornar um único canal ou dois canais misturados.</p><p><strong>Importante:</strong> mantenha esta tela em primeiro plano e desbloqueada durante a gravação. Cada captura é limitada a ${MAX_SECONDS/60} minutos para reduzir uso de memória. Se a câmera ou o microfone forem interrompidos, salvaremos o áudio recebido até onde o navegador permitir.</p>${btn('Solicitar armazenamento persistente','persist','block')}<p class="warning-text">Ainda não validado em um iPhone físico com LARK A1.</p>`)}
+function help(){showDialog('Studio Mobile · v1.1.0',`<p><strong>iPhone:</strong> abra este endereço no Safari, toque em Compartilhar e escolha Adicionar à Tela de Início. Se disponível, ative Abrir como App da Web.</p><p>O aplicativo é local e não envia seus áudios ao GitHub. Após o primeiro acesso e a instalação do cache, pode ser utilizado offline. O Safari pode remover dados do navegador; faça backups dos projetos.</p><p><strong>LARK A1:</strong> selecione Stereo no LarkSound. Teste cada transmissor na tela de gravação. Confirme L/R apenas se os canais responderem separadamente. O Safari pode retornar um único canal ou dois canais misturados.</p><p><strong>Importante:</strong> mantenha esta tela em primeiro plano e desbloqueada durante a gravação. Cada captura é limitada a ${MAX_SECONDS/60} minutos para reduzir uso de memória. Se a câmera ou o microfone forem interrompidos, salvaremos o áudio recebido até onde o navegador permitir.</p>${btn('Solicitar armazenamento persistente','persist','block')}<p class="warning-text">Ainda não validado em um iPhone físico com LARK A1.</p>`)}
 $('#help').onclick=$('#helpDesktop').onclick=help;
 async function storageStatus(){try{const e=await estimate();storageSummary=e?.quota?bytes(e.usage||0)+' usados · '+bytes(Math.max(0,e.quota-(e.usage||0)))+' disponíveis (estimativa web)':'Espaço disponível não informado'}catch{storageSummary='Espaço disponível não informado'}$('#sideStorage').textContent=storageSummary;$$('[data-storage]').forEach(el=>el.textContent=storageSummary)}
 function updateNav(){
@@ -48,23 +49,26 @@ function render(){
 }
 function homeHTML(){
  const heroBars=[32,50,76,105,54,130,83,44,112,138,66,90,42,70,33,18];
- return heading('Seu estúdio','Grave, edite e mixe suas músicas no seu dispositivo.')+`<div class="surface hero"><div><div class="eyebrow">NOVA SESSÃO</div><h2>Pronto para gravar?</h2><p>Conecte seu microfone, teste a entrada e capture voz e instrumento com som real.</p>${btn('◉  Nova gravação','new','primary')}</div><div class="hero-graphic" aria-hidden="true">${heroBars.map(h=>`<span style="height:${h}px"></span>`).join('')}<small>STUDIO MOBILE</small></div></div><div class="section-title"><h2>Projetos</h2><div class="row">${btn('Importar backup','import-backup','small subtle')}<span>${projects.length} ${projects.length===1?'projeto':'projetos'}</span></div></div><input type="file" id="backupFile" accept=".studiomobile,application/octet-stream" hidden><input type="file" id="audioFile" accept="audio/*,.wav,.m4a,.mp3" hidden>${projects.length?projects.map(p=>`<div class="project-row"><button class="project-main" data-action="open" data-id="${p.id}"><span class="project-icon">≋</span><div style="min-width:0"><strong>${safe(p.name)}</strong><small>${prettyTime(p.frames/p.rate)} · ${p.tracks?.length||0} faixa(s) · ${fmtDate(p.date)}${p.status!=='ready'?' · INCOMPLETO':''}</small></div></button><div class="project-actions"><button class="icon-btn" data-action="project-menu" data-id="${p.id}" aria-label="Opções do projeto">⋯</button></div></div>`).join(''):`<div class="empty"><div class="empty-icon">≋</div><strong>Suas gravações aparecerão aqui</strong><p>Comece com o microfone ou importe uma gravação de áudio do dispositivo.</p>${btn('Importar áudio','import-audio','subtle')}</div>`}<div style="margin-top:14px">${projects.length?btn('＋ Importar áudio','import-audio','small subtle'):''}</div>`;
+ return heading('Seu estúdio','Grave, edite e mixe suas músicas no seu dispositivo.')+`<div class="surface hero"><div><div class="eyebrow">NOVA SESSÃO</div><h2>Pronto para gravar?</h2><p>Conecte seu microfone, teste a entrada e capture voz e instrumento com som real.</p>${btn('◉  Nova gravação','new','primary')}</div><div class="hero-graphic" aria-hidden="true">${heroBars.map(h=>`<span style="height:${h}px"></span>`).join('')}<small>STUDIO MOBILE</small></div></div><div class="section-title"><h2>Projetos</h2><div class="row">${btn('Importar backup','import-backup','small subtle')}<span>${projects.length} ${projects.length===1?'projeto':'projetos'}</span></div></div><input type="file" id="backupFile" accept=".studiomobile,application/octet-stream" hidden><input type="file" id="audioFile" accept="audio/*,.wav,.m4a,.mp3" hidden>${projects.length?projects.map(p=>`<div class="project-row"><button class="project-main" data-action="open" data-id="${p.id}"><span class="project-icon">≋</span><div style="min-width:0"><strong>${safe(p.name)}</strong><small>${prettyTime(p.encodedDuration||p.frames/p.rate)} · ${p.tracks?.length||0} faixa(s) · ${fmtDate(p.date)}${p.status==='encoded'?' · ÁUDIO CODIFICADO':p.status!=='ready'?' · INCOMPLETO':''}</small></div></button><div class="project-actions"><button class="icon-btn" data-action="project-menu" data-id="${p.id}" aria-label="Opções do projeto">⋯</button></div></div>`).join(''):`<div class="empty"><div class="empty-icon">≋</div><strong>Suas gravações aparecerão aqui</strong><p>Comece com o microfone ou importe uma gravação de áudio do dispositivo.</p>${btn('Importar áudio','import-audio','subtle')}</div>`}<div style="margin-top:14px">${projects.length?btn('＋ Importar áudio','import-audio','small subtle'):''}</div>`;
 }
 function recordHTML(){
- const active=rec.state==='recording'||rec.state==='paused',testing=rec.state==='testing',ready=testing&&rec.channels>=1&&rec.channels<=2&&(!rec.videoEnabled||!!rec.videoStream)&&(rec.mode!=='split'||rec.testL&&rec.testR);
+ const active=rec.state==='recording'||rec.state==='paused',testing=rec.state==='testing',ready=readyState(rec).ready;
+ const compatible=rec.backend==='media';
  const nameInput=`<input id="recordName" data-field="recordName" placeholder="Nome da música" maxlength="120" value="${safe(rec.name)}" ${active?'disabled':''}>`;
- const mediaInfo=rec.actualRate?`${rec.channels||'…'} canal(is) · ${Math.round(rec.actualRate/100)/10} kHz PCM Web Audio`:'Aguardando teste de microfone';
- const channelNotes=rec.channels===1?`<div class="note">Entrada mono. Não é possível separar dois transmissores deste sinal.</div>`:rec.channels===2?`<div class="note info">Dois canais observados pelo processamento. Isso ainda não comprova que os dois transmissores estão isolados.</div>`:'';
+ const mediaInfo=compatible?'Modo compatível · formato detectado ao salvar':rec.actualRate?`${rec.channels||'…'} canal(is) · ${Math.round(rec.actualRate/100)/10} kHz PCM Web Audio`:'Aguardando teste de microfone';
+ const channelNotes=compatible?'<div class="note">Gravação compatível do navegador: sem medidores PCM ao vivo e sem separação L/R. O áudio capturado será convertido para WAV se o navegador conseguir decodificá-lo.</div>':rec.channels===1?`<div class="note">Entrada mono. Não é possível separar dois transmissores deste sinal.</div>`:rec.channels===2?`<div class="note info">Dois canais observados pelo processamento. Isso ainda não comprova que os dois transmissores estão isolados.</div>`:'';
  return heading('Gravação','Configure o microfone e confira o sinal antes de começar.')+`<div class="capture-grid"><section class="surface stack"><div class="row"><h2>Entrada de áudio</h2><span class="tag ${rec.stream?'':'gray'}">${rec.stream?'ATIVA':'SEM TESTE'}</span></div><div class="row" style="align-items:flex-start"><div><strong id="deviceName">${safe(rec.device||'Microfone não configurado')}</strong><p id="formatLabel" style="margin:5px 0">${mediaInfo}</p></div></div>${field('Nome da gravação',nameInput)}
  ${active?'':`<div class="label-grid">${field('Taxa desejada',select('captureRate',[[44100,'44,1 kHz'],[48000,'48 kHz']],rateChoice,testing?'disabled':''))}${field('Profundidade WAV',select('captureBits',[[16,'16 bits'],[24,'24 bits']],bitChoice))}</div>
  ${rec.devices.length?field('Entrada',select('device', [['','Padrão do iPhone'],...rec.devices.map((d,i)=>[d.deviceId,d.label||'Microfone '+(i+1)])],rec.trackSettings.deviceId||'',active?'disabled':'')):''}
- ${btn(testing?'Encerrar teste':'Testar microfone',testing?'close-test':'test','primary block',rec.finalizing)}`}
- <div id="captureMeters">${Array.from({length:Math.max(1,Math.min(rec.channels||1,2))},(_,i)=>meter('rec'+i,i===0?'Canal 1 / L':'Canal 2 / R',i===0?'var(--blue)':'var(--mint)')+`<canvas class="wave-canvas" data-livewave="${i}" aria-label="Forma de onda do canal ${i+1}"></canvas>`).join('')}</div>
+ ${btn(testing?'Encerrar teste':'Testar microfone',testing?'close-test':'test','primary block',rec.finalizing)}${!active&&rec.stream&&!ready&&!compatible?btn('Tentar reconhecer áudio','retry-input','block subtle'):''}`}
+ <div id="captureMeters">${compatible?'':Array.from({length:Math.max(1,Math.min(rec.channels||1,2))},(_,i)=>meter('rec'+i,i===0?'Canal 1 / L':'Canal 2 / R',i===0?'var(--blue)':'var(--mint)')+`<canvas class="wave-canvas" data-livewave="${i}" aria-label="Forma de onda do canal ${i+1}"></canvas>`).join('')}</div>
  ${channelNotes}
- ${!active&&rec.channels===2?`<div class="field"><label>Modo</label>${select('captureMode',[['stereo','Preservar estéreo original'],['split','Separar L / R']],rec.mode)}</div>${rec.mode==='split'?`<p style="margin:0">No LarkSound, ative Stereo. Silencie um transmissor por vez e confira qual medidor reage.</p><label class="check"><input type="checkbox" data-field="testL" ${checked(rec.testL)}> Primeiro transmissor isolado em L.</label><label class="check"><input type="checkbox" data-field="testR" ${checked(rec.testR)}> Segundo transmissor isolado em R.</label><label class="check"><input type="checkbox" data-field="swap" ${checked(rec.swap)}> Inverter voz e violão (R / L).</label>`:''}`:''}
- ${!active&&testing?`<hr class="separator"><label class="check"><input type="checkbox" data-field="monitor" ${checked(rec.monitor)}> Monitorar (somente com fones de ouvido)</label>${rec.monitor?slider('Volume de monitoramento','monitorVolume',rec.monitorVolume,0,.7,.01,'','rec'):''}<p style="margin:0">Ganho físico é controlado no receptor/LarkSound. O navegador não fornece controle confiável de ganho USB.</p>`:''}
- </section><div class="stack"><section class="record-panel"><div class="record-status ${active?'rec':''}" id="recordState">${active?'<span class="rec-dot"></span>':''}${rec.state==='paused'?'Pausado':rec.state==='recording'?'Gravando':rec.finalizing?'Salvando':'Pronto para gravar'}</div><div class="timer" id="recordTimer">${timecode(rec.frames/(rec.actualRate||48000))}</div><span style="color:var(--muted);font-size:11px" data-storage>${safe(storageSummary)}</span><span style="color:var(--muted);font-size:12px">Limite por sessão: ${MAX_SECONDS/60} minutos</span><button class="record-btn ${active?'stop':''}" data-action="${active?'stop-record':'start-record'}" aria-label="${active?'Parar':'Gravar'}" ${!active&&!ready||rec.finalizing?'disabled':''}><span>REC</span></button><div class="row">${active&&!rec.videoEnabled?btn(rec.state==='paused'?'▶ Retomar':'Ⅱ Pausar','pause-record','subtle'):''}${active?btn('■ Parar e salvar','stop-record','danger small',rec.finalizing):''}</div><span class="warning-text">Não bloqueie a tela durante a captura.</span></section>
- <section class="surface stack"><div class="row"><h2>Câmera integrada</h2><span class="tag ${rec.videoEnabled?'':'gray'}">${rec.videoEnabled?'ATIVA':'OPCIONAL'}</span></div><p style="margin:0">Grave vídeo e áudio original juntos. As faixas WAV serão preservadas à parte. O vídeo não permite pausa.</p>${rec.videoEnabled?`<video class="video-preview" id="cameraPreview" muted playsinline autoplay></video>`:''}${!active?btn(rec.videoEnabled?'Desativar câmera':'Ativar câmera','toggle-camera','block',!testing||!globalThis.MediaRecorder):''}<p style="margin:0">A câmera nativa do iPhone pode interromper o microfone do Safari.</p></section>
+ ${rec.signalNote?`<div class="note info" id="inputStatus">${safe(rec.signalNote)}</div>`:''}
+ ${rec.captureError?`<div class="note error" role="alert">${safe(rec.captureError)}</div>`:''}
+ ${!active&&!compatible&&rec.channels===2?`<div class="field"><label>Modo</label>${select('captureMode',[['stereo','Preservar estéreo original'],['split','Separar L / R']],rec.mode)}</div>${rec.mode==='split'?`<p style="margin:0">No LarkSound, ative Stereo. Silencie um transmissor por vez e confira qual medidor reage.</p><label class="check"><input type="checkbox" data-field="testL" ${checked(rec.testL)}> Primeiro transmissor isolado em L.</label><label class="check"><input type="checkbox" data-field="testR" ${checked(rec.testR)}> Segundo transmissor isolado em R.</label><label class="check"><input type="checkbox" data-field="swap" ${checked(rec.swap)}> Inverter voz e violão (R / L).</label>`:''}`:''}
+ ${!active&&testing&&!compatible?`<hr class="separator"><label class="check"><input type="checkbox" data-field="monitor" ${checked(rec.monitor)}> Monitorar (somente com fones de ouvido)</label>${rec.monitor?slider('Volume de monitoramento','monitorVolume',rec.monitorVolume,0,.7,.01,'','rec'):''}<p style="margin:0">Ganho físico é controlado no receptor/LarkSound. O navegador não fornece controle confiável de ganho USB.</p>`:''}
+ </section><div class="stack"><section class="record-panel"><div class="record-status ${active?'rec':''}" id="recordState">${active?'<span class="rec-dot"></span>':''}${rec.state==='paused'?'Pausado':rec.state==='recording'?'Gravando':rec.finalizing?'Salvando':ready?'Pronto para gravar':'Toque em REC para conectar'}</div><div class="timer" id="recordTimer">${timecode(rec.frames/(rec.actualRate||48000))}</div><span style="color:var(--muted);font-size:11px" data-storage>${safe(storageSummary)}</span><span style="color:var(--muted);font-size:12px">Limite por sessão: ${MAX_SECONDS/60} minutos</span><button class="record-btn ${active?'stop':''}" data-action="${active?'stop-record':'start-record'}" aria-label="${active?'Parar':'Gravar'}" ${rec.finalizing?'disabled':''}><span>REC</span></button><div class="row">${active&&!rec.videoEnabled?btn(rec.state==='paused'?'▶ Retomar':'Ⅱ Pausar','pause-record','subtle'):''}${active?btn('■ Parar e salvar','stop-record','danger small',rec.finalizing):''}</div><span class="warning-text">Não bloqueie a tela durante a captura.</span>${!active&&!ready?`<span style="font-size:12px;color:var(--muted)">REC solicita a permissão e ativa o microfone.</span>`:''}</section>
+ <section class="surface stack"><div class="row"><h2>Câmera integrada</h2><span class="tag ${rec.videoEnabled?'':'gray'}">${rec.videoEnabled?'ATIVA':'OPCIONAL'}</span></div><p style="margin:0">Grave vídeo e áudio original juntos. As faixas WAV serão preservadas à parte. O vídeo não permite pausa.</p>${rec.videoEnabled?`<video class="video-preview" id="cameraPreview" muted playsinline autoplay></video>`:''}${!active?btn(rec.videoEnabled?'Desativar câmera':'Ativar câmera','toggle-camera','block',rec.finalizing):''}<p style="margin:0">A câmera nativa do iPhone pode interromper o microfone do Safari.</p></section>
  <div class="note">Nesta versão web, a gravação é de primeiro plano. Dados PCM são salvos em blocos no armazenamento local. Em caso de suspensão inesperada, os blocos já concluídos podem ser recuperados.</div></div></div>`;
 }
 function transportHTML(){const d=project?duration(project):0;return `<div class="surface transport"><div class="button-set">${btn(playing?'Ⅱ':'▶',playing?'pause-play':'play','primary small',!pcm||!d)}${btn('■','stop-play','small subtle',!d)}</div><div class="time" id="playTime">${timecode(cursor)}<small>de ${prettyTime(d)}</small></div><input type="range" aria-label="Posição de reprodução" min="0" max="${Math.max(.01,d)}" step=".01" value="${Math.min(cursor,d)}" id="seek"></div>`}
@@ -93,7 +97,7 @@ function fxHTML(t){
 }
 function exportHTML(){
  if(!project)return heading('Exportação','Exporte a mixagem ou faça uma cópia de segurança.')+emptyProject();
- return heading('Exportação',safe(project.name))+`<div class="grid2"><section class="surface stack"><h2>Mixagem final</h2><div class="label-grid">${field('Formato',select('exportFormat',[['wav','WAV PCM'],...(supportedAAC()?[['aac','M4A / AAC']]:[])],exportFormat))}${field('Profundidade',select('exportBits',[[16,'16 bits'],[24,'24 bits']],exportBits))}</div><p style="margin:0">${exportFormat==='aac'?'M4A codificado em tempo real, conforme suporte do navegador.':'Estéreo · '+project.rate+' Hz · '+exportBits+' bits'}</p>${btn('↗ Exportar mixagem','export-mix','primary block',!pcm||!duration(project))}</section><section class="surface stack"><h2>Arquivo original</h2><p style="margin:0">Exporte a captura exatamente nos canais recebidos, sem efeitos. Os bytes PCM são quantizados apenas na saída WAV.</p>${btn('Baixar captura original','export-source','block')}${btn('Backup completo do projeto','backup','block subtle')}<p style="margin:0">O backup .studiomobile inclui áudio PCM, metadados, edições e vídeo, se houver. Importe pela biblioteca para restaurar.</p></section></div><section class="surface" style="margin-top:16px"><h2>Faixas individuais</h2>${project.tracks.map(t=>`<div class="export-item"><div><strong style="color:${clipColor(t)}">${safe(t.name)}</strong><small>${t.source==='stereo'?'Estéreo':'Mono'} · original ou efeitos + edições</small></div><div class="export-buttons">${btn('Original WAV','export-track-source','small subtle',false,`data-id="${t.id}"`)}${btn('Processada','export-track','small',!pcm,`data-id="${t.id}"`)}</div></div>`).join('')||'<p>Nenhuma faixa no editor.</p>'}</section>${project.video?`<section class="surface stack"><h2>Vídeo capturado</h2><p style="margin:0">Vídeo com o áudio original gravado pelo navegador. A mixagem processada é exportada separadamente; substitua a trilha em um editor de vídeo para finalizar.</p>${btn('Compartilhar vídeo original','export-video','primary block')}</section>`:''}<div class="note" style="margin-top:16px">O Safari pode limpar o armazenamento local se houver falta de espaço. Exporte backups importantes. O GitHub Pages não recebe seus arquivos de gravação.</div>`;
+ return heading('Exportação',safe(project.name))+`<div class="grid2"><section class="surface stack"><h2>Mixagem final</h2><div class="label-grid">${field('Formato',select('exportFormat',[['wav','WAV PCM'],...(supportedAAC()?[['aac','M4A / AAC']]:[])],exportFormat))}${field('Profundidade',select('exportBits',[[16,'16 bits'],[24,'24 bits']],exportBits))}</div><p style="margin:0">${exportFormat==='aac'?'M4A codificado em tempo real, conforme suporte do navegador.':'Estéreo · '+project.rate+' Hz · '+exportBits+' bits'}</p>${btn('↗ Exportar mixagem','export-mix','primary block',!pcm||!duration(project))}</section><section class="surface stack"><h2>Arquivo original</h2><p style="margin:0">Exporte a captura exatamente nos canais recebidos, sem efeitos. Os bytes PCM são quantizados apenas na saída WAV.</p>${btn('Baixar captura original','export-source','block')}${project.encoded?btn('Baixar áudio original codificado','export-encoded','block subtle'):''}${btn('Backup completo do projeto','backup','block subtle')}<p style="margin:0">O backup .studiomobile inclui áudio PCM, metadados, edições e vídeo, se houver. Importe pela biblioteca para restaurar.</p></section></div><section class="surface" style="margin-top:16px"><h2>Faixas individuais</h2>${project.tracks.map(t=>`<div class="export-item"><div><strong style="color:${clipColor(t)}">${safe(t.name)}</strong><small>${t.source==='stereo'?'Estéreo':'Mono'} · original ou efeitos + edições</small></div><div class="export-buttons">${btn('Original WAV','export-track-source','small subtle',false,`data-id="${t.id}"`)}${btn('Processada','export-track','small',!pcm,`data-id="${t.id}"`)}</div></div>`).join('')||'<p>Nenhuma faixa no editor.</p>'}</section>${project.video?`<section class="surface stack"><h2>Vídeo capturado</h2><p style="margin:0">Vídeo com o áudio original gravado pelo navegador. A mixagem processada é exportada separadamente; substitua a trilha em um editor de vídeo para finalizar.</p>${btn('Compartilhar vídeo original','export-video','primary block')}</section>`:''}<div class="note" style="margin-top:16px">O Safari pode limpar o armazenamento local se houver falta de espaço. Exporte backups importantes. O GitHub Pages não recebe seus arquivos de gravação.</div>`;
 }
 function drawWave(canvas,values,color='var(--mint)'){
  const rect=canvas.getBoundingClientRect(),w=Math.max(1,Math.round(rect.width*devicePixelRatio)),h=Math.max(1,Math.round(rect.height*devicePixelRatio));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
@@ -105,7 +109,7 @@ function renderWaves(){if(view==='edit'&&pcm)$$('[data-clipwave]').forEach(canva
 function drawMeter(id,m){const fill=$('[data-level="'+id+'"]'),peak=$('[data-peak="'+id+'"]'),label=$('[data-db="'+id+'"]');if(!fill)return;const pct=x=>clamp((levelDB(x)+60)/60*100,0,100);fill.style.width=pct(m.rms)+'%';peak.style.left=Math.min(99,pct(m.peak))+'%';label.textContent=m.clip?'CLIP':m.peak>0?levelDB(m.peak).toFixed(1)+' dBFS':'−∞ dBFS';label.style.color=m.clip?'var(--red)':''}
 function liveUI(){
  if(view==='record'){
-  const timer=$('#recordTimer');if(timer)timer.textContent=timecode(rec.frames/(rec.actualRate||48000));
+  const timer=$('#recordTimer');if(timer)timer.textContent=timecode(rec.backend==='media'&&['recording','paused'].includes(rec.state)?mediaDuration():rec.frames/(rec.actualRate||48000));
   rec.levels.forEach((m,i)=>{drawMeter('rec'+i,m);const c=$('[data-livewave="'+i+'"]');if(c)drawWave(c,rec.waves[i]||[],i===0?'#58bdec':'#52e0bd')});
  }
  if(playing&&playGraph&&audioCtx&&project){
@@ -128,6 +132,7 @@ function postRender(){
 function loadTracks(p){selectedTrack=p.tracks[0]?.id||null;selectedClip=p.tracks[0]?.clips[0]?.id||null}
 async function openProject(id){
  await flushSave();pausePlayback(false);let p=await getProject(id);if(!p)throw new Error('Projeto não encontrado.');
+ if(p.status==='encoded'){const blob=await getEncodedAudio(p.id);if(!blob)throw new Error('A gravação codificada não está disponível.');prepared(blob,displayName(p)+audioExtension(blob.type));return}
  if(p.status!=='ready'){if(!p.frames){throw new Error('Este projeto não possui amostras recuperáveis.')}p.note='Captura recuperada após interrupção. Pode estar incompleta.';p.status='ready';if(p.mode==='split'&&p.channels!==2)p.mode='stereo';initTracks(p);await saveProject(p)}
  project=p;pcm=null;cursor=0;undo=[];redo=[];loadTracks(p);view='edit';render();
  const token=++projectToken;setBusy(true,'Carregando áudio local…');
@@ -155,34 +160,142 @@ function pausePlayback(doRender=true){if(playing&&audioCtx&&project)cursor=Math.
 let wake=null;
 async function holdScreen(){try{if(navigator.wakeLock)wake=await navigator.wakeLock.request('screen')}catch{}}
 async function releaseScreen(){try{await wake?.release()}catch{}wake=null}
-async function testCapture(deviceId=''){
- if(rec.state!=='idle')await closeCapture();
- if(!navigator.mediaDevices?.getUserMedia||!globalThis.AudioContext)throw new Error('Abra o app por HTTPS no Safari ou navegador compatível.');
- setBusy(true,'Solicitando acesso ao microfone…');
- const token=++rec.testToken;let ctx=null,stream=null;
- try{
-  try{ctx=new AudioContext({sampleRate:rateChoice,latencyHint:'interactive'})}catch{ctx=new AudioContext()}await ctx.resume();
-  const audio={channelCount:{ideal:2},sampleRate:{ideal:rateChoice},echoCancellation:false,noiseSuppression:false,autoGainControl:false};
-  if(deviceId)audio.deviceId={exact:deviceId};
-  stream=await navigator.mediaDevices.getUserMedia({audio,video:false});
-  if(token!==rec.testToken){stream.getTracks().forEach(t=>t.stop());await ctx.close();return}
-  if(!ctx.audioWorklet)throw new Error('AudioWorklet indisponível. Atualize o iOS/Safari.');
-  await ctx.audioWorklet.addModule(new URL('./capture-worklet.js',import.meta.url));
-  const node=new AudioWorkletNode(ctx,'studio-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:2,channelCountMode:'max',channelInterpretation:'discrete'});
-  const source=ctx.createMediaStreamSource(stream),silent=ctx.createGain(),monitor=ctx.createGain();silent.gain.value=0;monitor.gain.value=0;
-  const track=stream.getAudioTracks()[0];
-  Object.assign(rec,{stream,ctx,node,source,monitorNode:monitor,state:'testing',channels:0,actualRate:ctx.sampleRate,device:track.label||'Entrada selecionada pelo Safari',trackSettings:track.getSettings?.()||{},levels:[],waves:[],mode:'stereo',testL:false,testR:false,swap:false,frames:0,monitor:false,formatAt:0,lastSignal:performance.now(),failure:null});
-  node.port.onmessage=event=>captureMessage(event.data);node.onprocessorerror=()=>{if(rec.state==='recording'||rec.state==='paused')stopRecording('O processamento de áudio foi interrompido.');else toast('Erro no processamento. Teste novamente.',true)};
-  source.connect(node).connect(silent).connect(ctx.destination);source.connect(monitor).connect(ctx.destination);if(ctx.state!=='running')await ctx.resume();
-  track.onended=()=>captureInterrupted('A entrada de áudio foi desconectada.');
-  track.onmute=()=>{if(rec.state==='recording'||rec.state==='paused')captureInterrupted('O Safari silenciou a entrada de áudio.');else toast('Entrada silenciada. Confira a conexão.',true)};
-  ctx.onstatechange=()=>{if((ctx.state==='suspended'||ctx.state==='interrupted'||ctx.state==='closed')&&(rec.state==='recording'||rec.state==='paused'))captureInterrupted('O navegador suspendeu a sessão de áudio.')};
-  rec.devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput');
-  render();setTimeout(()=>{if(rec.ctx===ctx&&rec.channels===0)toast('Nenhuma amostra recebida. Verifique a permissão e o microfone.',true)},3500);
- }catch(e){stream?.getTracks().forEach(t=>t.stop());await ctx?.close().catch(()=>{});rec.state='idle';rec.stream=null;rec.ctx=null;render();throw e}
- finally{setBusy(false)}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+function deadline(p,ms,message){let timer;return Promise.race([Promise.resolve(p),new Promise((_,reject)=>timer=setTimeout(()=>reject(new Error(message)),ms))]).finally(()=>clearTimeout(timer))}
+function permissionError(e,video){
+ const n=e?.name||'',label=video?'microfone e câmera':'microfone';
+ if(n==='NotAllowedError'||n==='PermissionDeniedError'||n==='SecurityError')return 'Acesso ao '+label+' negado. Nas configurações deste site no Safari, selecione Permitir e toque novamente.';
+ if(n==='NotFoundError'||n==='DevicesNotFoundError')return 'Nenhuma entrada de '+label+' foi encontrada. Confira o receptor e tente novamente.';
+ if(n==='NotReadableError'||n==='TrackStartError'||n==='AbortError')return 'O iPhone não conseguiu acessar '+label+'. Feche outros apps que estejam gravando, reconecte o receptor e toque novamente.';
+ if(n==='OverconstrainedError')return 'A entrada não aceitou a configuração solicitada. Selecione a entrada padrão e tente novamente.';
+ return e?.message||String(e);
 }
-function captureInterrupted(text){if(rec.state==='recording'||rec.state==='paused')stopRecording(text).catch(handleError)}
+function stopGraph(){
+ ++rec.graphEpoch;
+ if(rec.node){try{rec.node.onaudioprocess=null;if(rec.node.port){rec.node.port.onmessage=null;rec.node.port.close?.()}rec.node.disconnect()}catch{}}
+ for(const n of [rec.source,rec.silent,rec.monitorNode])try{n?.disconnect()}catch{}
+ Object.assign(rec,{node:null,source:null,silent:null,monitorNode:null,command:null,channels:0,formatAt:0,levels:[],waves:[]});
+}
+function resetCapture(){
+ ++rec.testToken;stopGraph();
+ const tracks=new Set([...(rec.stream?.getTracks()||[]),...(rec.videoStream?.getTracks()||[])]);
+ for(const t of tracks){t.onended=null;t.onmute=null;try{t.stop()}catch{}}
+ const ctx=rec.ctx;if(ctx){ctx.onstatechange=null;try{ctx.close().catch(()=>{})}catch{}}
+ Object.assign(rec,{stream:null,ctx:null,state:'idle',backend:null,channels:0,actualRate:0,levels:[],waves:[],monitor:false,frames:0,videoStream:null,videoRecorder:null,videoEnabled:false,project:null,signalNote:'',captureError:'',audioRecorder:null,audioChunks:[],mediaElapsed:0,mediaStart:0});
+ clearInterval(rec.mediaTimer);rec.mediaTimer=null;
+}
+async function closeCapture(){if(['recording','paused'].includes(rec.state)||rec.finalizing)return;resetCapture()}
+function audioExtension(mime=''){return mime.includes('webm')?'.webm':mime.includes('ogg')?'.ogg':mime.includes('wav')?'.wav':'.m4a'}
+function mediaMime(video=false){
+ const list=video?['video/mp4','video/webm;codecs=vp8,opus','video/webm']:['audio/mp4','audio/webm;codecs=opus','audio/webm','audio/ogg'];
+ if(!globalThis.MediaRecorder)return null;return list.find(x=>MediaRecorder.isTypeSupported?.(x))||'';
+}
+function buildMediaRecorder(stream,video=false){
+ if(!globalThis.MediaRecorder)throw new Error('O Safari não oferece MediaRecorder neste aparelho.');
+ const mime=mediaMime(video),options=video?{videoBitsPerSecond:2500000,audioBitsPerSecond:160000}:{audioBitsPerSecond:192000};
+ if(mime)options.mimeType=mime;
+ try{return new MediaRecorder(stream,options)}catch(e){return new MediaRecorder(stream)}
+}
+function sendCapture(m){if(rec.command)rec.command(m)}
+async function resumeContext(ctx,ms=1600){if(!ctx)return false;if(ctx.state==='running')return true;try{await deadline(ctx.resume(),ms,'O Safari ainda não ativou o áudio.')}catch{}return ctx.state==='running'}
+async function waitForPCM(ms=1800){
+ const until=performance.now()+ms;
+ while(performance.now()<until){if(rec.channels>0&&rec.levels.length>0)return true;await delay(60)}
+ return rec.channels>0&&rec.levels.length>0;
+}
+function attachPCM(backend){
+ const ctx=rec.ctx;if(!ctx||!rec.stream)throw new Error('Motor PCM indisponível.');
+ stopGraph();const epoch=rec.graphEpoch;
+ const audioOnly=new MediaStream(rec.stream.getAudioTracks()),source=ctx.createMediaStreamSource(audioOnly),silent=ctx.createGain(),monitor=ctx.createGain();
+ silent.gain.value=0;monitor.gain.value=rec.monitor?rec.monitorVolume:0;
+ let node,command;
+ const onMessage=m=>{if(rec.graphEpoch===epoch)captureMessage(m)};
+ if(backend==='worklet'){
+  node=new AudioWorkletNode(ctx,'studio-capture',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:2,channelCountMode:'max',channelInterpretation:'discrete'});
+  node.port.onmessage=e=>onMessage(e.data);node.onprocessorerror=()=>{if(rec.graphEpoch!==epoch)return;if(['recording','paused'].includes(rec.state))captureInterrupted('O processamento PCM foi interrompido.');else{rec.signalNote='O motor de áudio precisa ser reativado. Toque em REC ou Tentar reconhecer áudio.';render()}};
+  command=m=>node.port.postMessage(m);
+ }else{
+  const channels=selectCompatChannels(rec.trackSettings);if(!ctx.createScriptProcessor)throw new Error('Processamento PCM alternativo indisponível.');
+  node=ctx.createScriptProcessor(4096,channels,1);
+  const collector=new PCMCollector(ctx.sampleRate,onMessage);
+  node.onaudioprocess=e=>{
+   // Input arrays are copied by the collector only while a real recording is active.
+   const data=Array.from({length:e.inputBuffer.numberOfChannels},(_,i)=>e.inputBuffer.getChannelData(i));
+   for(let c=0;c<e.outputBuffer.numberOfChannels;c++)e.outputBuffer.getChannelData(c).fill(0);
+   if(rec.graphEpoch===epoch)collector.process(data);
+  };command=m=>collector.command(m);
+ }
+ Object.assign(rec,{backend,node,source,silent,monitorNode:monitor,command,actualRate:ctx.sampleRate,channels:0,levels:[],waves:[],mode:'stereo',testL:false,testR:false,swap:false});
+ // Both nodes must be connected to an active destination on Safari. The PCM capture is silent.
+ source.connect(node).connect(silent).connect(ctx.destination);source.connect(monitor).connect(ctx.destination);
+}
+async function activatePCM(){
+ const ctx=rec.ctx;
+ if(ctx){
+  await resumeContext(ctx);
+  if(ctx.state==='running'){
+   if(rec.backend==='worklet'||rec.backend==='script'){if(await waitForPCM(1100))return true}
+   if(ctx.audioWorklet&&globalThis.AudioWorkletNode){
+    try{
+     if(!rec.workletLoaded){await deadline(ctx.audioWorklet.addModule(new URL('./capture-worklet.js',import.meta.url)),3200,'O módulo PCM não iniciou.');rec.workletLoaded=true}
+     attachPCM('worklet');if(await waitForPCM(1800)){rec.signalNote='Microfone reconhecido. Captura PCM ativa.';return true}
+    }catch(e){console.warn('AudioWorklet indisponível',e)}
+   }
+   try{attachPCM('script');if(await waitForPCM(2000)){rec.signalNote='Microfone reconhecido em modo PCM alternativo.';return true}}catch(e){console.warn('ScriptProcessor indisponível',e)}
+  }
+ }
+ stopGraph();
+ if(globalThis.MediaRecorder){
+  rec.backend='media';rec.mode='mono';rec.testL=false;rec.testR=false;rec.swap=false;rec.actualRate=ctx?.sampleRate||48000;rec.signalNote='Microfone autorizado. Modo de gravação compatível ativado.';return true;
+ }
+ rec.backend=null;rec.signalNote='Microfone autorizado, mas nenhum motor de gravação retornou áudio. Toque em Tentar reconhecer áudio.';return false;
+}
+async function requestStream(deviceId,withVideo){
+ const audio={channelCount:{ideal:2},sampleRate:{ideal:rateChoice},echoCancellation:false,noiseSuppression:false,autoGainControl:false};
+ if(deviceId)audio.deviceId={exact:deviceId};
+ const video=withVideo?{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}:false;
+ try{return await navigator.mediaDevices.getUserMedia({audio,video})}
+ catch(e){
+  // Safari may reject optional USB constraints. Retry only constraint errors; do not
+  // circumvent permission denial or silently substitute another explicitly chosen input.
+  if(!['OverconstrainedError','ConstraintNotSatisfiedError','TypeError'].includes(e.name))throw e;
+  return navigator.mediaDevices.getUserMedia({audio:deviceId?{deviceId:{exact:deviceId}}:true,video:withVideo?true:false});
+ }
+}
+async function testCapture(deviceId='',withVideo=false,manageBusy=true){
+ if(!isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new Error('Abra o endereço HTTPS do GitHub Pages diretamente no Safari, não o arquivo index.html ou visualizador do GitHub.');
+ if(withVideo&&!globalThis.MediaRecorder)throw new Error('Este navegador não oferece gravação de vídeo.');
+ resetCapture();
+ if(manageBusy)setBusy(true,withVideo?'Solicitando microfone e câmera…':'Solicitando acesso ao microfone…');
+ const token=++rec.testToken;let ctx=null,stream=null;
+ rec.signalNote=withVideo?'Aguardando permissão do microfone e câmera.':'Aguardando permissão do microfone.';rec.captureError='';render();
+ try{
+  // Start BOTH requests directly from the tap. Never await resume() before asking for permission.
+  const Ctx=globalThis.AudioContext||globalThis.webkitAudioContext;
+  if(Ctx){try{ctx=new Ctx({sampleRate:rateChoice,latencyHint:'interactive'})}catch{try{ctx=new Ctx()}catch{}}}
+  if(ctx)try{ctx.resume().catch(()=>{})}catch{}
+  const obtaining=requestStream(deviceId,withVideo);
+  let timedOut=false;obtaining.then(late=>{if(timedOut||token!==rec.testToken)late.getTracks().forEach(t=>t.stop())}).catch(()=>{});
+  try{stream=await deadline(obtaining,45000,'A solicitação de permissão não foi respondida. Toque novamente.')}catch(e){timedOut=true;throw e}
+  if(token!==rec.testToken){stream.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});return false}
+  const track=stream.getAudioTracks()[0];if(!track)throw new Error('O navegador não retornou uma faixa de microfone.');
+  const vtracks=stream.getVideoTracks();
+  if(withVideo&&!vtracks.length)throw new Error('O navegador não retornou uma faixa de câmera.');
+  Object.assign(rec,{stream,ctx,selectedDevice:deviceId,state:'testing',channels:0,actualRate:ctx?.sampleRate||48000,device:track.label||'Entrada padrão do Safari',trackSettings:track.getSettings?.()||{},levels:[],waves:[],mode:'stereo',testL:false,testR:false,swap:false,frames:0,monitor:false,formatAt:0,lastSignal:performance.now(),failure:null,backend:null,workletLoaded:false,videoStream:withVideo?new MediaStream(vtracks):null,videoEnabled:withVideo,captureError:'',signalNote:'Entrada autorizada. Reconhecendo o áudio…'});
+  render();
+  track.onended=()=>captureInterrupted('A entrada de áudio foi desconectada.');
+  track.onmute=()=>{if(['recording','paused'].includes(rec.state))captureInterrupted('O Safari silenciou a entrada de áudio.');else{rec.signalNote='A entrada foi silenciada pelo navegador. Confira a conexão e toque novamente.';render()}};
+  for(const t of vtracks)t.onended=()=>{if(['recording','paused'].includes(rec.state))captureInterrupted('A câmera foi desconectada.');else{rec.signalNote='Câmera desconectada.';rec.videoEnabled=false;rec.videoStream=null;render()}};
+  if(ctx)ctx.onstatechange=()=>{if(rec.backend!=='media'&&['suspended','interrupted','closed'].includes(ctx.state)&&['recording','paused'].includes(rec.state))captureInterrupted('O navegador suspendeu a sessão de áudio.')};
+  const ok=await activatePCM();
+  try{rec.devices=(await deadline(navigator.mediaDevices.enumerateDevices(),1800,'Lista de entradas indisponível.')).filter(d=>d.kind==='audioinput')}catch{}
+  render();return ok;
+ }catch(e){
+  stream?.getTracks().forEach(t=>t.stop());try{ctx?.close().catch(()=>{})}catch{}
+  resetCapture();rec.captureError=permissionError(e,withVideo);render();throw new Error(rec.captureError);
+ }finally{if(manageBusy)setBusy(false)}
+}
+function captureInterrupted(text){if(['recording','paused'].includes(rec.state))stopRecording(text).catch(handleError)}
 function captureMessage(m){
  if(!rec.node)return;
  if(m.type==='format'){
@@ -195,86 +308,129 @@ function captureMessage(m){
  }
  if(m.type==='chunk'&&rec.project){
   const id=rec.project.id;rec.frames+=m.frames;rec.pending++;
-  if(rec.pending>60&&!rec.failure){rec.failure='A fila de armazenamento ficou lenta. Captura encerrada para preservar os blocos recebidos.';stopRecording(rec.failure).catch(handleError)}
-  rec.chain=rec.chain.then(async()=>{if(!rec.writeFailed){try{await addChunk(id,m.seq,m.channels,m.frames)}catch(e){rec.writeFailed=true;rec.failure='Falha ao salvar no armazenamento: '+(e.message||e);stopRecording(rec.failure).catch(handleError)}}}).finally(()=>rec.pending--);
+  if(rec.pending>60&&!rec.failure){rec.failure='A fila de armazenamento ficou lenta. Captura encerrada para preservar os blocos recebidos.';queueMicrotask(()=>stopRecording(rec.failure).catch(handleError))}
+  rec.chain=rec.chain.then(async()=>{if(!rec.writeFailed){try{await addChunk(id,m.seq,m.channels,m.frames)}catch(e){rec.writeFailed=true;rec.failure='Falha ao salvar no armazenamento: '+(e.message||e);queueMicrotask(()=>stopRecording(rec.failure).catch(handleError))}}}).finally(()=>rec.pending--);
  }
  if(m.type==='finished'){
   rec.workletFinished=true;if(rec.waitStop){rec.waitStop();rec.waitStop=null}
-  if(!rec.finalizing&&(rec.state==='recording'||rec.state==='paused')){
+  if(!rec.finalizing&&['recording','paused'].includes(rec.state)){
    const why=m.reason==='limit'?'Limite de duração atingido.':m.reason==='channel-change'?'A entrada mudou de canais durante a gravação.':'Captura encerrada.';
-   stopRecording(why).catch(handleError)
+   queueMicrotask(()=>stopRecording(why).catch(handleError))
   }
  }
 }
-async function closeCapture(){
- if(rec.state==='recording'||rec.state==='paused'||rec.finalizing)return;
- ++rec.testToken;rec.stream?.getTracks().forEach(t=>{t.onended=null;t.onmute=null;t.stop()});rec.videoStream?.getTracks().forEach(t=>t.stop());
- if(rec.ctx){rec.ctx.onstatechange=null;await rec.ctx.close().catch(()=>{})}
- try{rec.node?.disconnect();rec.source?.disconnect()}catch{}
- Object.assign(rec,{stream:null,ctx:null,node:null,source:null,monitorNode:null,state:'idle',channels:0,actualRate:0,levels:[],waves:[],monitor:false,frames:0,videoStream:null,videoRecorder:null,videoEnabled:false,project:null});
-}
-function videoMime(){if(!globalThis.MediaRecorder||!MediaRecorder.isTypeSupported)return '';return ['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x))||''}
 async function toggleCamera(){
- if(rec.videoEnabled){rec.videoStream?.getTracks().forEach(t=>t.stop());rec.videoStream=null;rec.videoEnabled=false;render();return}
- if(rec.state!=='testing')throw new Error('Teste o microfone primeiro.');
- if(!videoMime())throw new Error('Gravação de vídeo não disponível neste navegador.');
- try{rec.videoStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});rec.videoEnabled=true;rec.videoStream.getVideoTracks().forEach(t=>t.onended=()=>captureInterrupted('A câmera foi desconectada.'));render()}catch(e){rec.videoStream?.getTracks().forEach(t=>t.stop());rec.videoEnabled=false;throw e}
+ // Acquire audio and video in one getUserMedia call; avoids competing sessions on iOS.
+ const enabled=!rec.videoEnabled,deviceId=rec.selectedDevice||'';
+ await testCapture(deviceId,enabled);
 }
+function mediaDuration(){return rec.mediaElapsed+(rec.mediaStart?Math.max(0,(performance.now()-rec.mediaStart)/1000):0)}
 async function startRecording(){
- if(rec.state!=='testing'||!rec.channels||rec.channels>2||!rec.ctx)throw new Error('Teste uma entrada mono ou estéreo antes de gravar.');
- if(rec.mode==='split'&&(!rec.testL||!rec.testR||rec.channels!==2))throw new Error('Confirme o teste L/R ou preserve o estéreo original.');
- if(rec.ctx.state!=='running')await rec.ctx.resume();
- if(rec.stream.getAudioTracks().some(t=>t.readyState!=='live'||t.muted))throw new Error('Microfone não está ativo. Teste novamente.');
- const p={id:uid(),name:rec.name.trim()||'Nova gravação '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),date:Date.now(),rate:rec.actualRate,channels:rec.channels,bits:bitChoice,mode:rec.channels===1?'mono':rec.mode,swap:rec.swap,frames:0,chunkCount:0,tracks:[],master:.85,limiter:true,status:'recording',device:rec.device,video:false,note:null};
- await saveProject(p);
- Object.assign(rec,{project:p,frames:0,pending:0,chain:Promise.resolve(),writeFailed:false,failure:null,workletFinished:false,finalizing:false,videoChunks:[],videoBlob:null,videoError:null,stopReason:null});
- if(rec.videoEnabled&&rec.videoStream){
-  try{
-   const combined=new MediaStream([...rec.videoStream.getVideoTracks(),...rec.stream.getAudioTracks()]);const r=new MediaRecorder(combined,{mimeType:videoMime(),videoBitsPerSecond:2500000,audioBitsPerSecond:160000});
-   rec.videoRecorder=r;r.ondataavailable=e=>{if(e.data.size)rec.videoChunks.push(e.data)};
-   r.onerror=e=>{rec.videoError=e.error?.message||'Erro do gravador de vídeo.';captureInterrupted(rec.videoError)};
-   r.start(1000);
-  }catch(e){rec.videoError='Vídeo indisponível: '+e.message;rec.videoRecorder=null;toast(rec.videoError,true)}
+ rec.captureError='';
+ let ready=readyState(rec);
+ if(ready.reason==='split')throw new Error('Confirme os dois canais L/R, ou selecione Preservar estéreo original.');
+ if(!rec.stream||rec.stream.getAudioTracks().some(t=>t.readyState!=='live')){
+  const video=rec.videoEnabled,deviceId=rec.selectedDevice||'';await testCapture(deviceId,video,false);
+ }else if(!ready.ready||rec.backend!=='media'&&rec.ctx?.state!=='running'){
+  rec.signalNote='Reativando a entrada…';render();await activatePCM();render();
  }
- rec.state='recording';rec.node.port.postMessage({type:'start',channels:p.channels,maxFrames:Math.floor(p.rate*MAX_SECONDS)});holdScreen();render();
+ ready=readyState(rec);if(!ready.ready)throw new Error(ready.reason==='split'?'Confirme a separação L/R ou use Estéreo original.':'A entrada ainda não foi reconhecida. Verifique o microfone e toque novamente.');
+ if(rec.stream.getAudioTracks().some(t=>t.muted))await delay(500);
+ if(rec.stream.getAudioTracks().some(t=>t.readyState!=='live'||t.muted))throw new Error('O microfone foi silenciado pelo Safari. Feche outros aplicativos de áudio, reconecte o receptor e tente novamente.');
+ const compatible=rec.backend==='media';
+ const p={id:uid(),name:rec.name.trim()||'Nova gravação '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),date:Date.now(),rate:rec.actualRate||48000,channels:compatible?0:rec.channels,bits:bitChoice,mode:compatible?'mono':rec.channels===1?'mono':rec.mode,swap:rec.swap,frames:0,chunkCount:0,tracks:[],master:.85,limiter:true,status:'recording',device:rec.device,video:false,note:null};
+ await saveProject(p);
+ Object.assign(rec,{project:p,frames:0,pending:0,chain:Promise.resolve(),writeFailed:false,failure:null,workletFinished:false,finalizing:false,videoChunks:[],videoBlob:null,videoError:null,stopReason:null,audioChunks:[],audioRecorder:null,mediaElapsed:0,mediaStart:0,lastSignal:performance.now()});
+ try{
+  if(compatible){
+   const input=new MediaStream(rec.stream.getAudioTracks()),r=buildMediaRecorder(input,false);
+   rec.audioRecorder=r;r.ondataavailable=e=>{if(e.data.size)rec.audioChunks.push(e.data)};r.onerror=e=>captureInterrupted(e.error?.message||'O gravador de áudio foi interrompido.');
+   r.start(1000);rec.mediaStart=performance.now();
+  }
+  if(rec.videoEnabled&&rec.videoStream){
+   try{
+    const combined=new MediaStream([...rec.videoStream.getVideoTracks(),...rec.stream.getAudioTracks()]),r=buildMediaRecorder(combined,true);
+    rec.videoRecorder=r;r.ondataavailable=e=>{if(e.data.size)rec.videoChunks.push(e.data)};
+    r.onerror=e=>{rec.videoError=e.error?.message||'Erro do gravador de vídeo.';captureInterrupted(rec.videoError)};r.start(1000);
+   }catch(e){rec.videoError='Vídeo indisponível: '+e.message;rec.videoRecorder=null;toast(rec.videoError,true)}
+  }
+  rec.state='recording';rec.signalNote=compatible?'Gravando áudio real em modo compatível.':'Gravando PCM da entrada reconhecida.';
+  if(compatible)rec.mediaTimer=setInterval(()=>{if(rec.state==='recording'&&mediaDuration()>=MAX_SECONDS)stopRecording('Limite de duração atingido.').catch(handleError)},250);
+  else sendCapture({type:'start',channels:p.channels,maxFrames:Math.floor(p.rate*MAX_SECONDS)});
+  holdScreen();render();
+ }catch(e){
+  if(rec.audioRecorder?.state==='recording')try{rec.audioRecorder.stop()}catch{}
+  rec.audioRecorder=null;rec.state='testing';rec.project=null;await removeProject(p.id).catch(()=>{});throw e;
+ }
 }
 async function pauseRecord(){
  if(rec.videoEnabled)throw new Error('Pausa não disponível durante vídeo.');
- if(rec.state==='recording'){rec.node.port.postMessage({type:'pause'});rec.state='paused';render()}
- else if(rec.state==='paused'){if(rec.ctx.state!=='running')await rec.ctx.resume();rec.node.port.postMessage({type:'resume'});rec.state='recording';render()}
+ if(rec.state==='recording'){
+  if(rec.backend==='media'){rec.audioRecorder.pause();rec.mediaElapsed=mediaDuration();rec.mediaStart=0}else sendCapture({type:'pause'});
+  rec.state='paused';render();
+ }else if(rec.state==='paused'){
+  if(rec.backend==='media'){rec.audioRecorder.resume();rec.mediaStart=performance.now()}else{if(!await resumeContext(rec.ctx))throw new Error('O navegador não retomou a entrada PCM.');sendCapture({type:'resume'})}
+  rec.state='recording';render();
+ }
 }
-async function stopVideo(){
- const r=rec.videoRecorder;if(!r)return null;
- if(r.state!=='inactive')await new Promise(resolve=>{let t=setTimeout(resolve,3000);r.addEventListener('stop',()=>{clearTimeout(t);resolve()},{once:true});try{r.stop()}catch{clearTimeout(t);resolve()}});
- const blob=new Blob(rec.videoChunks,{type:r.mimeType||'video/mp4'});rec.videoRecorder=null;rec.videoChunks=[];return blob.size?blob:null;
+async function stopMediaRecorder(r,chunks,defaultType){
+ if(!r)return null;
+ if(r.state!=='inactive')await new Promise(resolve=>{let t=setTimeout(resolve,5000);r.addEventListener('stop',()=>{clearTimeout(t);resolve()},{once:true});try{r.stop()}catch{clearTimeout(t);resolve()}});
+ const blob=new Blob(chunks,{type:r.mimeType||chunks[0]?.type||defaultType});return blob.size?blob:null;
+}
+async function stopVideo(){const r=rec.videoRecorder,v=await stopMediaRecorder(r,rec.videoChunks,'video/mp4');rec.videoRecorder=null;rec.videoChunks=[];return v}
+async function convertEncodedAudio(p,blob){
+ // Persist the actual original encoded file first: if decoding fails, it is still downloadable.
+ await saveEncodedAudio(p.id,blob);p.encoded=true;p.encodedDuration=mediaDuration();p.status='encoded';p.note='Captura original codificada pelo navegador.';await saveProject(p);
+ let ctx=rec.ctx,own=false;
+ try{
+  if(!ctx||ctx.state==='closed'){const Ctx=globalThis.AudioContext||globalThis.webkitAudioContext;if(!Ctx)throw new Error('Decodificador Web Audio indisponível.');ctx=new Ctx();own=true}
+  const decoded=await deadline(ctx.decodeAudioData(await blob.arrayBuffer()),15000,'A decodificação de áudio demorou demais.');
+  if(!decoded.length||decoded.numberOfChannels<1||decoded.numberOfChannels>2)throw new Error('Formato decodificado não suportado.');
+  p.rate=decoded.sampleRate;p.channels=decoded.numberOfChannels;p.mode=p.channels===1?'mono':'stereo';p.frames=0;p.chunkCount=0;await saveProject(p);
+  let seq=0;
+  for(let offset=0;offset<decoded.length;offset+=4096){const n=Math.min(4096,decoded.length-offset),channels=Array.from({length:p.channels},(_,i)=>decoded.getChannelData(i).slice(offset,offset+n));await addChunk(p.id,seq++,channels,n)}
+  p=await getProject(p.id);p.status='ready';p.note='Captura codificada pelo navegador e convertida para PCM; não corresponde a uma captura WAV sem perdas. Sem separação L/R.';initTracks(p);return p;
+ }catch(e){p.status='encoded';p.note='Áudio original preservado. Não foi possível converter para PCM: '+e.message;await saveProject(p);return p}
+ finally{if(own)try{await ctx.close()}catch{}}
 }
 async function stopRecording(reason=''){
  if(rec.finalizing||!rec.project||!['recording','paused'].includes(rec.state))return;
- rec.finalizing=true;rec.state='finishing';updateNav();render();setBusy(true,'Salvando áudio local…');
+ rec.finalizing=true;if(rec.backend==='media'){rec.mediaElapsed=mediaDuration();rec.mediaStart=0}clearInterval(rec.mediaTimer);rec.mediaTimer=null;
+ rec.state='finishing';updateNav();render();setBusy(true,'Salvando áudio local…');
  const current=rec.project;let p;
  try{
   const videoPromise=stopVideo();
-  if(!rec.workletFinished){
-   const ack=new Promise(res=>rec.waitStop=res);rec.node?.port.postMessage({type:'stop'});
-   await Promise.race([ack,new Promise(r=>setTimeout(r,1400))]);rec.waitStop=null;
+  if(rec.backend==='media'){
+   const blob=await stopMediaRecorder(rec.audioRecorder,rec.audioChunks,'audio/mp4');rec.audioRecorder=null;
+   if(!blob)throw new Error('O Safari não entregou um arquivo de áudio. Verifique o microfone e tente novamente.');
+   p=await convertEncodedAudio(current,blob);
+  }else{
+   if(!rec.workletFinished){const ack=new Promise(res=>rec.waitStop=res);sendCapture({type:'stop'});await Promise.race([ack,delay(1600)]);rec.waitStop=null}
+   if(!rec.workletFinished&&!reason)reason='O navegador não confirmou o último bloco; a captura parcial foi preservada.';
+   await rec.chain;
+   p=await getProject(current.id);if(!p||!p.frames){await removeProject(current.id);throw new Error('Não foram recebidas amostras de áudio nesta sessão.')}
+   p.status='ready';initTracks(p);
   }
-  if(!rec.workletFinished&&!reason)reason='O navegador não confirmou o último bloco; a captura parcial foi preservada.';
-  await rec.chain;
-  p=await getProject(current.id);if(!p||!p.frames){await removeProject(current.id);throw new Error('Não foram recebidas amostras de áudio nesta sessão.')}
-  p.status='ready';p.note=rec.failure||reason||null;initTracks(p);
+  const notes=[p.note,rec.failure,reason,rec.videoError].filter(Boolean);
   const v=await videoPromise;
-  if(v){try{await saveVideo(p.id,v);p.video=true;p.videoMime=v.type}catch(e){p.note=(p.note?p.note+' ':'')+'Falha ao salvar o vídeo: '+e.message}}
-  if(rec.videoError)p.note=(p.note?p.note+' ':'')+rec.videoError;
-  await saveProject(p);
- }catch(e){handleError(e)}finally{rec.finalizing=false;rec.state='testing';rec.project=null;await closeCapture();await releaseScreen();setBusy(false);await refreshList()}
- if(p?.frames){await openProject(p.id);toast(p.note?'Captura salva com aviso.':'Gravação salva.',!!p.note)}else{view='record';render()}
+  if(v){try{await saveVideo(p.id,v);p.video=true;p.videoMime=v.type}catch(e){notes.push('Falha ao salvar o vídeo: '+e.message)}}
+  p.note=notes.join(' ')||null;await saveProject(p);
+ }catch(e){handleError(e);const remaining=await getProject(current.id).catch(()=>null);if(remaining?.frames||remaining?.encoded)p=remaining}
+ finally{rec.finalizing=false;rec.state='testing';rec.project=null;await closeCapture();await releaseScreen();setBusy(false);await refreshList()}
+ if(p?.status==='encoded'){
+  view='home';render();toast('Áudio original salvo. O Safari não conseguiu convertê-lo para PCM.',true);
+  const blob=await getEncodedAudio(p.id);if(blob)prepared(blob,displayName(p)+audioExtension(blob.type));
+ }else if(p?.frames){await openProject(p.id);toast(p.note?'Captura salva com aviso.':'Gravação salva.',!!p.note)}else{view='record';render()}
 }
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden){flushSave().catch(()=>{});if(rec.state==='recording'||rec.state==='paused')stopRecording('A página saiu do primeiro plano; captura encerrada para evitar lacunas.').catch(handleError)}
+ if(document.hidden){flushSave().catch(()=>{});if(['recording','paused'].includes(rec.state))stopRecording('A página saiu do primeiro plano; captura encerrada para evitar lacunas.').catch(handleError)}
 });
-window.addEventListener('pagehide',()=>{if(rec.state==='recording'||rec.state==='paused')rec.node?.port.postMessage({type:'stop'});flushSave().catch(()=>{})});
-navigator.mediaDevices?.addEventListener?.('devicechange',()=>{if(rec.state==='recording'||rec.state==='paused')captureInterrupted('Os dispositivos de áudio foram alterados.');});
-setInterval(()=>{if(rec.state==='recording'&&performance.now()-rec.lastSignal>4500)captureInterrupted('O microfone deixou de entregar amostras ao navegador.')},1000);
+window.addEventListener('pagehide',()=>{if(['recording','paused'].includes(rec.state)&&rec.backend!=='media')sendCapture({type:'stop'});flushSave().catch(()=>{})});
+navigator.mediaDevices?.addEventListener?.('devicechange',()=>{
+ if(['recording','paused'].includes(rec.state)&&rec.stream?.getAudioTracks().some(t=>t.readyState!=='live'||t.muted))captureInterrupted('A entrada de áudio foi desconectada ou alterada.');
+});
+setInterval(()=>{if(rec.state==='recording'&&rec.backend!=='media'&&performance.now()-rec.lastSignal>5000)captureInterrupted('O microfone deixou de entregar amostras ao navegador.')},1000);
 async function importAudio(file){
  if(file.size>150*1024*1024)throw new Error('Arquivo grande demais para a memória do navegador.');setBusy(true,'Decodificando áudio…');const context=new AudioContext();let p=null;
  try{
@@ -356,6 +512,7 @@ async function actions(e){
   case 'home':await navigate('home');break;case 'mix':await navigate('mix');break;
   case 'new':pausePlayback(false);rec.name='';await navigate('record');break;
   case 'test':await testCapture();break;
+  case 'retry-input':setBusy(true,'Reativando entrada…');try{rec.captureError='';await activatePCM();render()}finally{setBusy(false)}break;
   case 'close-test':await closeCapture();render();break;
   case 'toggle-camera':await toggleCamera();break;
   case 'start-record':setBusy(true,'Preparando gravação…');try{await startRecording()}finally{setBusy(false)}break;
@@ -387,13 +544,14 @@ async function actions(e){
   case 'export-track':await exportMix(id);break;
   case 'export-source':await exportSource();break;
   case 'export-track-source':await exportSource(trackBy(id));break;
+  case 'export-encoded':{const v=await getEncodedAudio(project.id);if(!v)throw new Error('Áudio codificado não encontrado.');prepared(v,displayName(project)+' — original'+audioExtension(v.type));break}
   case 'export-video':{const v=await getVideo(project.id);if(!v)throw new Error('Vídeo não encontrado.');prepared(v,displayName(project)+' — vídeo original.'+(v.type.includes('webm')?'webm':'mp4'));break}
   case 'backup':await backup();break;
   case 'share-file':await sharing();break;case 'download-file':download();break;
   case 'import-backup':$('#backupFile')?.click();break;
   case 'import-audio':$('#audioFile')?.click();break;
  }
- }catch(err){handleError(err)}
+ }catch(err){if(['test','retry-input','start-record','toggle-camera','pause-record'].includes(a)&&view==='record'){rec.captureError=err?.message||String(err);render()}handleError(err)}
 }
 document.addEventListener('click',actions);
 function updateSlider(e){
@@ -423,7 +581,7 @@ document.addEventListener('change',async e=>{
  switch(field){
  case 'captureRate':rateChoice=Number(x.value);break;
  case 'captureBits':bitChoice=Number(x.value);break;
- case 'device':await testCapture(x.value);break;
+ case 'device':await testCapture(x.value,rec.videoEnabled);break;
  case 'captureMode':rec.mode=x.value;rec.testL=false;rec.testR=false;render();break;
  case 'testL':rec.testL=x.checked;render();break;case 'testR':rec.testR=x.checked;render();break;case 'swap':rec.swap=x.checked;break;
  case 'monitor':rec.monitor=x.checked;if(rec.monitorNode)rec.monitorNode.gain.value=rec.monitor?rec.monitorVolume:0;render();break;

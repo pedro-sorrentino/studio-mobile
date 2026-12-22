@@ -25,17 +25,19 @@ export async function forChunks(id,fn){
  r.onsuccess=()=>{let c=r.result;if(c){try{fn(c.value);c.continue()}catch(e){t.abort();}}};await done;
 }
 export async function getVideo(id){const d=await db();const v=await request(d.transaction('videos').objectStore('videos').get(id));return v?.blob}
+export async function getEncodedAudio(id){return getVideo('audio:'+id)}
+export async function saveEncodedAudio(id,blob){return saveVideo('audio:'+id,blob)}
 export async function saveVideo(id,blob){const d=await db();const t=d.transaction('videos','readwrite');const done=complete(t);t.objectStore('videos').put({id,blob});await done}
 export async function removeProject(id){
  const d=await db();const t=d.transaction(['projects','chunks','videos'],'readwrite');const done=complete(t);
- t.objectStore('projects').delete(id);t.objectStore('videos').delete(id);t.objectStore('chunks').delete(range(id));await done;
+ t.objectStore('projects').delete(id);t.objectStore('videos').delete(id);t.objectStore('videos').delete('audio:'+id);t.objectStore('chunks').delete(range(id));await done;
 }
 export async function duplicateProject(p){
  const copy=structuredClone(p);copy.id=crypto.randomUUID();copy.name+=' — cópia';copy.date=Date.now();copy.frames=0;copy.chunkCount=0;copy.status='recording';await saveProject(copy);
  try{
   const chunks=[];await forChunks(p.id,c=>chunks.push(c));for(const c of chunks)await addChunk(copy.id,c.seq,c.channels,c.frames);
-  const v=await getVideo(p.id);if(v)await saveVideo(copy.id,v);
-  copy.frames=p.frames;copy.chunkCount=p.chunkCount;copy.status='ready';await saveProject(copy);return copy;
+  const v=await getVideo(p.id);if(v)await saveVideo(copy.id,v);const a=await getEncodedAudio(p.id);if(a)await saveEncodedAudio(copy.id,a);
+  copy.frames=p.frames;copy.chunkCount=p.chunkCount;copy.status=p.status==='encoded'?'encoded':'ready';await saveProject(copy);return copy;
  }catch(e){await removeProject(copy.id);throw e}
 }
 export async function estimate(){if(!navigator.storage?.estimate)return null;return navigator.storage.estimate()}
