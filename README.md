@@ -1,5 +1,15 @@
 # Studio Mobile — PWA para GitHub Pages
-**Versão web 1.0.0** · HTML, CSS e JavaScript puros · sem servidor, banco remoto, npm, API paga ou conta Apple.
+**Versão web 1.2.0** · HTML, CSS e JavaScript puros · sem servidor, banco remoto, npm, API paga ou conta Apple.
+
+## Atualização da versão 1.2.0 (saída estéreo das faixas)
+Cada microfone separado mantém a sua origem L ou R na captura e no armazenamento, mas alimenta os dois canais de reprodução em ganho unitário antes dos efeitos. A faixa individual utiliza saída central L+R, sem redução de panorâmica. O estéreo original mantém seus canais e o ajuste de panorama. Os controles de volume e o limitador continuam funcionando; os níveis gravados não são normalizados. Exportações individuais WAV original e processadas são estéreo. A opção Baixar captura original e o vídeo original conservam a captação bruta. Os projetos anteriores recebem o novo roteamento automaticamente, sem regravar nem modificar os blocos PCM.
+Para atualizar da versão 1.1.0, substitua na raiz do repositório audio.js, app.js, index.html, sw.js e README.md pelos arquivos desta atualização. Após a publicação, abra o app no Safari; se necessário, acrescente ?v=1.2.0 ao fim do endereço para recarregar. Confira a versão no botão de ajuda (?).
+
+## Atualização da versão 1.1.0 (REC e câmera)
+Se o app já está publicado, extraia o arquivo desta atualização e envie os arquivos à mesma pasta onde está o index.html no repositório. Confirme o commit e aguarde a publicação em Settings > Pages ou Actions. Não altere o endereço do site nem limpe os dados do Safari.
+Abra novamente o endereço HTTPS do app no Safari; se estiver vendo a versão anterior, acrescente ?v=1.1.0 ao fim do endereço (após a barra final) e recarregue. Confira a versão pelo botão de ajuda (?).
+REC agora solicita o microfone diretamente. Ativar câmera solicita áudio e vídeo juntos, sem exigir teste prévio. O teste separado continua disponível. Se o processamento PCM principal falhar, o app tenta um motor PCM alternativo e, se necessário, MediaRecorder (áudio codificado pelo navegador). Neste último modo, não há medidores PCM ao vivo nem separação L/R; o arquivo original é preservado e pode ser baixado mesmo se a conversão para WAV não funcionar. Use a exportação do arquivo original para guardar uma cópia.
+Se a permissão ou o hardware falhar, será exibida uma mensagem na tela de gravação. O botão poderá ser acionado novamente.
 
 ## 1. Publicar gratuitamente pelo GitHub
 O GitHub Pages é uma hospedagem estática gratuita. Não será necessário contratar uma hospedagem ou publicar na App Store. No plano GitHub Free, o repositório precisa ser público; o código ficará acessível, **não suas gravações locais**.
@@ -25,6 +35,7 @@ O GitHub Pages é uma hospedagem estática gratuita. Não será necessário cont
 - audio.js
 - storage.js
 - capture-worklet.js
+- capture-compat.js
 - dynamics-worklet.js
 - manifest.webmanifest
 - sw.js
@@ -43,7 +54,7 @@ Todos os caminhos são relativos: funcionam também quando o site é publicado e
 3. Escolha **Adicionar à Tela de Início**.
 4. Se o iOS mostrar a opção **Abrir como App da Web**, ative-a.
 5. Toque em **Adicionar**. O ícone Studio Mobile será criado.
-6. Abra o ícone e permita o uso de microfone quando você tocar em Testar microfone. Permita a câmera apenas se desejar vídeo.
+6. Abra o ícone e permita o uso de microfone quando você tocar em REC ou Testar microfone. Permita a câmera apenas se desejar vídeo.
 
 Depois de um primeiro acesso bem-sucedido, o Service Worker guarda o código e os ícones para uso offline; o IndexedDB guarda os projetos localmente. O iOS pode limitar o cache e o armazenamento, e pode tratar o Safari e o app instalado como armazenamentos distintos. Prefira abrir sempre pelo mesmo ícone/endereço e faça backups.
 
@@ -60,7 +71,7 @@ Este projeto utiliza Web Audio/AudioWorklet, não AVFoundation. A entrada é sol
 
 ## 4. O que o código implementa
 - Interface responsiva, cinco áreas (Biblioteca, Gravação, Editor, Mixer, Exportação), ícone e instalação PWA. Não exige login nem conexão após cache bem-sucedido.
-- Captura PCM por AudioWorklet, níveis RMS/pico e waveform do sinal recebido. Salva blocos Float32 reais em IndexedDB, mantendo canais de uma mesma sessão alinhados. Grava escala de até dois canais; trata mono sem inventar canais. Pause/retome para captura de áudio (vídeo contínuo sem pausa).
+- Captura PCM por AudioWorklet ou ScriptProcessor alternativo, níveis RMS/pico e waveform do sinal recebido. Salva blocos Float32 reais em IndexedDB, mantendo canais de uma mesma sessão alinhados. Grava escala de até dois canais; trata mono sem inventar canais. Pause/retome para captura de áudio (vídeo contínuo sem pausa).
 - Exportação original WAV 16/24 bits a partir do PCM (24 bits é a profundidade do arquivo, não prova da resolução física). Seleção 44,1/48 kHz como solicitação ao navegador; o áudio pode ter sido reamostrado pelo Safari.
 - Biblioteca local, renomear, duplicar, excluir, autosave de metadados, importar arquivos de áudio mono/estéreo decodificados, backup completo .studiomobile (Float32 original, edições e vídeo) e restauração pela biblioteca.
 - Editor não destrutivo de clipes selecionáveis, ajuste de posição, início/duração, divisão no cursor, remoção, duplicação de clipe/faixa, fade-in/out, desfazer/refazer durante sessão de edição. Waveforms baseadas em áudio real. Edição de tempo por sliders, não arraste livre.
@@ -75,7 +86,7 @@ Este projeto utiliza Web Audio/AudioWorklet, não AVFoundation. A entrada é sol
 - Para reduzir RAM e risco de perdas, cada captura/importação é limitada a 5 minutos (projeto editado até aproximadamente 5 min 30 s para renderização). Até oito faixas de edição, criadas a partir da mesma captura, e até 100 clipes por faixa. Dispositivos com pouca memória podem precisar de sessões mais curtas. Use o botão STOP antes do limite.
 - O dispositivo pode apagar dados de sites. Exportar backup ou áudio importante é essencial. Alterar o domínio, nome/endereço do repositório, trocar de dispositivo, limpar dados ou reinstalar pode alterar/perder o armazenamento local.
 - O GitHub recebe apenas os arquivos públicos do aplicativo. Não envie backups, gravações ou dados privados ao repositório.
-- **Estado da validação:** sintaxe de JavaScript e testes Node de lógica de captura L/R/mono, pausa, mudanças de canais, medição, WAV 16/24 bits, dinâmica, metadados e empacotamento passaram. O Chromium completo não estava disponível para executar testes de interface/Web Audio/IndexedDB neste ambiente. Não foi possível abrir/inspecionar a interface no navegador, provar a reprodução/exportação offline no Safari ou testar microfone/câmera reais. O código deve ser testado em iPhone antes de uso importante.
+- **Estado da validação:** sintaxe de JavaScript e testes Node de lógica de captura L/R/mono, pausa, mudanças de canais, medição, WAV 16/24 bits, dinâmica, metadados e empacotamento passaram. Os testes adicionais com APIs simuladas verificaram REC direto, câmera, falhas de permissão e captura alternativa. O Chromium completo não estava disponível para executar testes de interface/Web Audio/IndexedDB neste ambiente. Não foi possível abrir/inspecionar a interface no navegador, provar a reprodução/exportação offline no Safari ou testar microfone/câmera reais. O código deve ser testado em iPhone antes de uso importante.
 
 ## 6. Checklist em iPhone
 - [ ] Pages mostra o endereço HTTPS; o app abre sem erro e instala ícone.

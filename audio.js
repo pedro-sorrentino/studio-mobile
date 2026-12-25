@@ -1,4 +1,4 @@
-import {forChunks} from './storage.js';
+import {forChunks} from './storage.js?v=1.1.0';
 export const Colors={voice:'#58bdec',guitar:'#52e0bd',audio:'#b194f2'};
 export const MAX_SECONDS=300;
 export const uid=()=>crypto.randomUUID();
@@ -33,7 +33,8 @@ export function waveformSegment(data,start,end,bins=160){
 }
 function bufferFor(ctx,pcm,source,cache){
  if(cache.has(source))return cache.get(source);
- const values=source==='stereo'?pcm.channels:[pcm.channels[source]||pcm.channels[0]];
+ const values=source==='stereo'?pcm.channels:[pcm.channels[source]];
+ if(values.some(v=>!v))throw new Error('Canal de origem indisponível.');
  const b=ctx.createBuffer(values.length,pcm.frames,pcm.rate);
  for(let c=0;c<values.length;c++)b.copyToChannel(values[c],c);
  cache.set(source,b);return b;
@@ -66,15 +67,26 @@ export class MixGraph{
   this.apply(this.p);
  }
  createChain(t){
-  const c=this.ctx,input=c.createGain();let prev=input;
+  const c=this.ctx,input=c.createGain();let entry=input,merger=null,prev=input;
+  // Each numeric source is one independently recorded microphone. Feed its
+  // original PCM at unity into BOTH channels before all effects; no equal-power
+  // mono panner (-3 dB), no mix with the other microphone, no extra PCM copy.
+  if(t.source!=='stereo'){
+   entry=c.createGain();entry.channelCount=1;entry.channelCountMode='explicit';entry.channelInterpretation='discrete';
+   merger=c.createChannelMerger(2);
+   entry.connect(merger,0,0);entry.connect(merger,0,1);merger.connect(input);
+  }
   let dyn=null;if(this.custom){dyn=new AudioWorkletNode(c,'studio-dynamics',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2],channelCount:2,channelCountMode:'explicit',channelInterpretation:'speakers'});prev.connect(dyn);prev=dyn}
   const filters=[['highpass',30],['lowshelf',100],['peaking',250],['peaking',1000],['peaking',3000],['highshelf',9000],['peaking',4000],['highshelf',8000],['peaking',180]].map(([type,f])=>{const x=c.createBiquadFilter();x.type=type;x.frequency.value=f;x.Q.value=type==='highpass'?.707:1.1;prev.connect(x);prev=x;return x});
   const comp=c.createDynamicsCompressor(),compressor=splitWet(c,prev,comp);prev=compressor.out;
   const shaper=c.createWaveShaper();shaper.oversample='2x';shaper.curve=curve(0);const sat=splitWet(c,prev,shaper);prev=sat.out;
   const delay=c.createDelay(1.5),feedback=c.createGain();delay.connect(feedback).connect(delay);const echo=splitWet(c,prev,delay);prev=echo.out;
   const conv=c.createConvolver();conv.buffer=impulse(c,1.2);const reverb=splitWet(c,prev,conv);prev=reverb.out;
-  const direct=c.createGain(),processed=c.createGain(),volume=c.createGain(),pan=c.createStereoPanner(),meter=c.createAnalyser();meter.fftSize=1024;input.connect(direct).connect(volume);prev.connect(processed).connect(volume);volume.connect(pan).connect(meter).connect(this.masterInput);
-  this.chains.set(t.id,{input,dyn,filters,comp,compressor,sat,shaper,echo,delay,feedback,reverb,conv,direct,processed,volume,pan,meter,room:1.2,drive:0});
+  const direct=c.createGain(),processed=c.createGain(),volume=c.createGain(),pan=t.source==='stereo'?c.createStereoPanner():null,meter=c.createAnalyser();
+  meter.fftSize=1024;input.connect(direct).connect(volume);prev.connect(processed).connect(volume);
+  if(pan)volume.connect(pan).connect(meter);else volume.connect(meter);
+  meter.connect(this.masterInput);
+  this.chains.set(t.id,{entry,merger,input,dyn,filters,comp,compressor,sat,shaper,echo,delay,feedback,reverb,conv,direct,processed,volume,pan,meter,room:1.2,drive:0});
  }
  apply(p){
   this.p=p;const c=this.ctx,solo=p.tracks.some(t=>t.solo);
@@ -88,7 +100,7 @@ export class MixGraph{
    const sat=amount('saturation');if(Math.abs(chain.drive-sat)>.025){chain.shaper.curve=curve(sat);chain.drive=sat}mix(chain.sat,sat*.48);
    mix(chain.echo,amount('delay')*.55);set(chain.delay.delayTime,f.delayTime/1000,c);set(chain.feedback.gain,amount('delay')?Math.min(.65,f.feedback/100):0,c);
    if(Math.abs(chain.room-f.room)>.15){chain.conv.buffer=impulse(c,f.room);chain.room=f.room}mix(chain.reverb,amount('reverb')*.8);
-   set(chain.volume.gain,t.mute||(solo&&!t.solo)?0:t.volume,c);set(chain.pan.pan,t.pan,c);
+   set(chain.volume.gain,t.mute||(solo&&!t.solo)?0:t.volume,c);if(chain.pan)set(chain.pan.pan,t.pan,c);
   }
  }
  schedule(from=0,anchor=this.ctx.currentTime+.07){
@@ -96,7 +108,7 @@ export class MixGraph{
    const chain=this.chains.get(t.id),buffer=bufferFor(this.ctx,this.pcm,t.source,this.buffers);
    for(const clip of t.clips){
     const elapsed=Math.max(0,from-clip.pos),len=Math.min(clip.length-elapsed,buffer.duration-clip.start-elapsed);if(!(len>0))continue;
-    const when=anchor+Math.max(0,clip.pos-from),src=this.ctx.createBufferSource(),gain=this.ctx.createGain();src.buffer=buffer;src.connect(gain).connect(chain.input);
+    const when=anchor+Math.max(0,clip.pos-from),src=this.ctx.createBufferSource(),gain=this.ctx.createGain();src.buffer=buffer;src.connect(gain).connect(chain.entry);
     const env=x=>Math.max(0,Math.min(1,clip.fadeIn>0?x/clip.fadeIn:1,clip.fadeOut>0?(clip.length-x)/clip.fadeOut:1));
     gain.gain.setValueAtTime(env(elapsed),when);
     const points=[clip.fadeIn,clip.length-clip.fadeOut,elapsed+len].filter(x=>x>elapsed&&x<=elapsed+len).sort((a,b)=>a-b);
@@ -126,9 +138,17 @@ function encodePart(arr,offset,count,bits){
  for(let i=offset;i<offset+count;i++)for(let c=0;c<n;c++){let x=clamp(arr[c][i],-1,1);if(bits===16){v.setInt16(p,x<0?Math.round(x*32768):Math.round(x*32767),true);p+=2}else{const d=x<0?Math.round(x*8388608):Math.round(x*8388607);v.setUint8(p,d&255);v.setUint8(p+1,(d>>8)&255);v.setUint8(p+2,(d>>16)&255);p+=3}}return buf;
 }
 export function wavBlob(arr,rate,bits=24){const frames=arr[0].length,parts=[header(arr.length,frames,rate,bits)];for(let i=0;i<frames;i+=16384)parts.push(encodePart(arr,i,Math.min(16384,frames-i),bits));if((frames*arr.length*(bits/8))%2)parts.push(new Uint8Array(1));return new Blob(parts,{type:'audio/wav'})}
-export async function originalWav(p,source,bits=24){
- const ch=source==='stereo'?p.channels:1,parts=[header(ch,p.frames,p.rate,bits)];let frames=0;
- await forChunks(p.id,c=>{const channels=source==='stereo'?c.channels:[c.channels[source]];parts.push(encodePart(channels,0,c.frames,bits));frames+=c.frames});
+export function sourceWavChannels(channels,source,stereoOutput=false){
+ if(source==='stereo'){
+  if(stereoOutput&&channels.length===1)return [channels[0],channels[0]];
+  return channels;
+ }
+ const input=channels[source];if(!input)throw new Error('Canal de origem indisponível.');
+ return stereoOutput?[input,input]:[input];
+}
+export async function originalWav(p,source,bits=24,stereoOutput=false){
+ const ch=stereoOutput?2:source==='stereo'?p.channels:1,parts=[header(ch,p.frames,p.rate,bits)];let frames=0;
+ await forChunks(p.id,c=>{const channels=sourceWavChannels(c.channels,source,stereoOutput);if(channels.length!==ch)throw new Error('Quantidade de canais incompatível.');parts.push(encodePart(channels,0,c.frames,bits));frames+=c.frames});
  if(frames!==p.frames)throw new Error('Captura incompleta no armazenamento.');if((frames*ch*(bits/8))%2)parts.push(new Uint8Array(1));return new Blob(parts,{type:'audio/wav'});
 }
 export function supportedAAC(){return !!(globalThis.MediaRecorder&&MediaRecorder.isTypeSupported?.('audio/mp4'))}
